@@ -822,3 +822,94 @@ func TestGlobalCapDefaultsOn(t *testing.T) {
 		t.Fatal("default global cap never applied")
 	}
 }
+
+// A bound link only works for the browser that requested it, so an
+// attacker's own link opened by a victim does not sign the victim in.
+func TestBoundLinkNeedsTheRequestingBrowser(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	binding, err := a.auth.SendLinkBound(ctx, "amy@example.com", "1.2.3.4", nil)
+	if err != nil || binding == "" {
+		t.Fatalf("SendLinkBound = %q, %v", binding, err)
+	}
+	_, tokens := a.outbox(t)
+
+	for name, b := range map[string]string{"none": "", "wrong": strings.Repeat("A", 43), "short": "x"} {
+		if _, _, err := a.auth.VerifyBound(ctx, tokens[0], b, "1.2.3.4"); !errors.Is(err, magiclink.ErrWrongDevice) {
+			t.Fatalf("binding %s: err = %v, want ErrWrongDevice", name, err)
+		}
+	}
+	// Plain Verify has no binding to offer, so it is refused too.
+	if _, _, err := a.auth.Verify(ctx, tokens[0], "1.2.3.4"); !errors.Is(err, magiclink.ErrWrongDevice) {
+		t.Fatalf("Verify on bound link: err = %v, want ErrWrongDevice", err)
+	}
+	// Refusals leave the link and create nothing.
+	if n := a.count(t, "magiclink_sessions"); n != 0 {
+		t.Fatalf("%d sessions after refusals", n)
+	}
+	s, _, err := a.auth.VerifyBound(ctx, tokens[0], binding, "1.2.3.4")
+	if err != nil || s.Token == "" {
+		t.Fatalf("VerifyBound with right binding = %+v, %v", s, err)
+	}
+	if _, _, err := a.auth.VerifyBound(ctx, tokens[0], binding, "1.2.3.4"); !errors.Is(err, magiclink.ErrInvalidLink) {
+		t.Fatalf("reuse: err = %v, want ErrInvalidLink", err)
+	}
+}
+
+func TestBindingIsStoredHashedAndUnboundLinksStillWork(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	binding, _ := a.auth.SendLinkBound(ctx, "amy@example.com", "1.2.3.4", nil)
+	var n int
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM magiclink_links WHERE binding_hash = ?`, []byte(binding)).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("raw binding stored: n=%d err=%v", n, err)
+	}
+	h := sha256.Sum256([]byte(binding))
+	if err := a.db.QueryRow(`SELECT COUNT(*) FROM magiclink_links WHERE binding_hash = ?`, h[:]).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("hashed binding not stored: n=%d err=%v", n, err)
+	}
+	// Unbound links ignore any binding supplied.
+	_ = a.auth.SendLink(ctx, "amy@example.com", "1.2.3.5", nil)
+	_, tokens := a.outbox(t)
+	if _, _, err := a.auth.VerifyBound(ctx, tokens[1], "whatever", "1.2.3.4"); err != nil {
+		t.Fatalf("unbound link with binding: %v", err)
+	}
+}
+
+func TestDisallowedAddressStillGetsABinding(t *testing.T) {
+	a := newApp(t)
+	b, err := a.auth.SendLinkBound(context.Background(), "mallory@example.com", "1.2.3.4", nil)
+	if err != nil || len(b) != 43 {
+		t.Fatalf("binding = %q, %v; want a 43-char token either way", b, err)
+	}
+	if a.count(t, "magiclink_links") != 0 || a.count(t, "outbox") != 0 {
+		t.Fatal("disallowed address left rows behind")
+	}
+}
+
+// VerifyBound shares Verify's revocation: a wrong browser leaves every link
+// live, and a successful bound sign-in revokes the address's other links.
+func TestVerifyBoundRevokesOtherLinksOnlyOnSuccess(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	binding, err := a.auth.SendLinkBound(ctx, "amy@example.com", "1.2.3.4", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.auth.SendLink(ctx, "amy@example.com", "1.2.3.4", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, tokens := a.outbox(t)
+	if _, _, err := a.auth.VerifyBound(ctx, tokens[0], "wrong", "1.2.3.4"); !errors.Is(err, magiclink.ErrWrongDevice) {
+		t.Fatalf("wrong binding: err = %v, want ErrWrongDevice", err)
+	}
+	if n := a.count(t, "magiclink_links"); n != 2 {
+		t.Fatalf("%d links after wrong-device attempt, want 2", n)
+	}
+	if _, _, err := a.auth.VerifyBound(ctx, tokens[0], binding, "1.2.3.4"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.auth.Verify(ctx, tokens[1], "1.2.3.4"); !errors.Is(err, magiclink.ErrInvalidLink) {
+		t.Fatalf("other link after bound sign-in: err = %v, want ErrInvalidLink", err)
+	}
+}

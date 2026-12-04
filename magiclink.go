@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -37,6 +38,10 @@ import (
 var (
 	// ErrInvalidLink means the link is unknown, expired or already used.
 	ErrInvalidLink = errors.New("magiclink: link is invalid, expired or already used")
+	// ErrWrongDevice means the link was sent with SendLinkBound and the
+	// binding presented to VerifyBound is missing or wrong. The link is left
+	// unused, so the browser that requested it can still sign in.
+	ErrWrongDevice = errors.New("magiclink: link was requested from a different browser")
 	// ErrUnauthorized means the session token is missing, unknown or expired.
 	ErrUnauthorized = errors.New("magiclink: not signed in")
 	// ErrInvalidEmail means the address is not a single plain address (for
@@ -215,20 +220,45 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 // address. It returns nil when Allow says no, so callers can always answer "if that address can sign
 // in, we've sent a link". state, if not nil, is JSON-encoded and handed back
 // to the hooks as Link.State. clientIP is used only for rate limiting.
+//
+// The link works in any browser that opens it, so an attacker can request a
+// link for their own address and trick a victim into opening it (login
+// CSRF): the victim ends up signed in as the attacker. Apps that cannot
+// accept that should use SendLinkBound instead.
 func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) error {
+	_, err := a.sendLink(ctx, email, clientIP, state, false)
+	return err
+}
+
+// SendLinkBound is SendLink with the link bound to the requesting browser,
+// which defends against login CSRF. It returns a binding secret that the
+// app must store in the requesting browser, as an HttpOnly, SameSite=Lax
+// cookie, in the same response that says "check your email". The link
+// then signs in only when its holder also presents that secret to
+// VerifyBound; a link opened in another browser (or by a victim of the
+// attack above) gets ErrWrongDevice. Only a hash of the binding is stored.
+//
+// A binding is returned even when Allow says no, so the response is the same
+// either way. Apps should offer a fallback for people who open the link on
+// another device, such as a page asking them to open it where they signed in.
+func (a *Auth) SendLinkBound(ctx context.Context, email, clientIP string, state any) (binding string, err error) {
+	return a.sendLink(ctx, email, clientIP, state, true)
+}
+
+func (a *Auth) sendLink(ctx context.Context, email, clientIP string, state any, bind bool) (string, error) {
 	email = normalizeEmail(email)
 	if email == "" {
-		return errors.New("magiclink: email is empty")
+		return "", errors.New("magiclink: email is empty")
 	}
 	if !validEmail(email) {
-		return ErrInvalidEmail
+		return "", ErrInvalidEmail
 	}
 	clientIP = limiterIP(clientIP)
 	var stateJSON json.RawMessage
 	if state != nil {
 		b, err := json.Marshal(state)
 		if err != nil {
-			return fmt.Errorf("magiclink: encode state: %w", err)
+			return "", fmt.Errorf("magiclink: encode state: %w", err)
 		}
 		stateJSON = b
 	}
@@ -251,10 +281,16 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 		ratelimit.Check{Limiter: a.linksPerEmailAll, Key: email},
 	)
 	if !ratelimit.AllowAll(checks...) {
-		return ErrRateLimited
+		return "", ErrRateLimited
 	}
 
 	token := newToken()
+	var binding string
+	var bindingHash any
+	if bind {
+		binding = newToken()
+		bindingHash = hashToken(binding)
+	}
 	now := a.cfg.Now()
 	link := Link{
 		Email:     email,
@@ -276,8 +312,8 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO magiclink_links (token_hash, email, state, expires_at) VALUES (?, ?, ?, ?)`,
-			hashToken(token), email, nullable(stateJSON), link.ExpiresAt.Unix()); err != nil {
+			INSERT INTO magiclink_links (token_hash, email, state, expires_at, binding_hash) VALUES (?, ?, ?, ?, ?)`,
+			hashToken(token), email, nullable(stateJSON), link.ExpiresAt.Unix(), bindingHash); err != nil {
 			return err
 		}
 		if err := a.cfg.Send(ctx, tx, link); err != nil {
@@ -289,19 +325,33 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 		return nil
 	})
 	if errors.Is(err, errDiscard) {
-		return nil
+		return binding, nil
 	}
-	if err == nil && a.cfg.AfterSend != nil {
+	if err != nil {
+		return "", err
+	}
+	if a.cfg.AfterSend != nil {
 		a.cfg.AfterSend()
 	}
-	return err
+	return binding, nil
 }
 
 // Verify consumes a link's token and starts a session. Every other
 // outstanding link for the same address is revoked too. The Link is returned
 // too, so the caller can act on its State (e.g. choose where to redirect).
 // clientIP is used only for rate limiting.
+//
+// A link sent with SendLinkBound is refused here with ErrWrongDevice; use
+// VerifyBound for those.
 func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Link, error) {
+	return a.VerifyBound(ctx, token, "", clientIP)
+}
+
+// VerifyBound is Verify for links sent with SendLinkBound: binding is the
+// secret SendLinkBound returned, as read back from the requesting browser's
+// cookie. A missing or wrong binding gives ErrWrongDevice and leaves the
+// link unused. Links sent with SendLink ignore the binding.
+func (a *Auth) VerifyBound(ctx context.Context, token, binding, clientIP string) (Session, Link, error) {
 	if !plausibleToken(token) {
 		return Session{}, Link{}, ErrInvalidLink
 	}
@@ -317,18 +367,25 @@ func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Lin
 		var (
 			state   sql.NullString
 			expires int64
+			bound   []byte
 		)
 		// Single use: deleting is the claim. If anything below fails, the
 		// rollback restores the link.
 		err := tx.QueryRowContext(ctx, `
 			DELETE FROM magiclink_links WHERE token_hash = ? AND expires_at > ?
-			RETURNING email, state, expires_at`,
-			hashToken(token), now.Unix()).Scan(&link.Email, &state, &expires)
+			RETURNING email, state, expires_at, binding_hash`,
+			hashToken(token), now.Unix()).Scan(&link.Email, &state, &expires, &bound)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInvalidLink
 		}
 		if err != nil {
 			return err
+		}
+		if bound != nil {
+			// Returning an error rolls the delete back, so the link survives.
+			if h := hashToken(binding); subtle.ConstantTimeCompare(h, bound) != 1 {
+				return ErrWrongDevice
+			}
 		}
 		link.ExpiresAt = time.Unix(expires, 0)
 		if state.Valid {
