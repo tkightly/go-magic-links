@@ -1,6 +1,7 @@
 package ratelimit
 
 import (
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -100,5 +101,37 @@ func TestAllowAllNeverOvershootsConcurrently(t *testing.T) {
 	wg.Wait()
 	if got := allowed.Load(); got != 10 {
 		t.Fatalf("allowed %d, want exactly 10", got)
+	}
+}
+
+func TestKeyCountIsCapped(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	l := New(5, 24*time.Hour).WithClock(func() time.Time { return now }).WithMaxKeys(50)
+	for i := range 10_000 {
+		l.Record(fmt.Sprintf("k%d", i))
+		l.Allow(fmt.Sprintf("a%d", i))
+		if n := l.Len(); n > 50 {
+			t.Fatalf("%d keys retained after %d inserts, cap 50", n, i)
+		}
+	}
+	// Existing keys keep counting at the cap.
+	l.Record("keep")
+	for range 5 {
+		l.Record("keep")
+	}
+	if !l.Exceeded("keep") {
+		t.Fatal("tracked key not limited")
+	}
+}
+
+func TestAllowAllRespectsKeyCap(t *testing.T) {
+	a := New(5, time.Hour).WithMaxKeys(50)
+	b := New(5, time.Hour).WithMaxKeys(50)
+	for i := range 1_000 {
+		k := fmt.Sprintf("k%d", i)
+		AllowAll(Check{a, k}, Check{b, k})
+		if a.Len() > 50 || b.Len() > 50 {
+			t.Fatalf("keys retained after %d calls: a=%d b=%d, cap 50", i, a.Len(), b.Len())
+		}
 	}
 }

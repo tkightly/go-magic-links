@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -116,7 +117,9 @@ type Config struct {
 }
 
 // Limits are in-memory sliding windows; they reset when the process
-// restarts. Zero values take the defaults.
+// restarts. Zero values take the defaults. Client IPv6 addresses are counted
+// per /64. Each window tracks at most 100,000 distinct keys; beyond that
+// arbitrary keys are forgotten, so memory stays bounded.
 type Limits struct {
 	LinksPerIPPerHour     int // default 10
 	LinksPerEmailPer15Min int // default 3
@@ -182,6 +185,7 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 	if !validEmail(email) {
 		return ErrInvalidEmail
 	}
+	clientIP = limiterIP(clientIP)
 	var stateJSON json.RawMessage
 	if state != nil {
 		b, err := json.Marshal(state)
@@ -252,7 +256,7 @@ func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Lin
 	if !plausibleToken(token) {
 		return Session{}, Link{}, ErrInvalidLink
 	}
-	if !a.verifiesPerIP.Allow(clientIP) {
+	if !a.verifiesPerIP.Allow(limiterIP(clientIP)) {
 		return Session{}, Link{}, ErrRateLimited
 	}
 	var (
@@ -400,6 +404,30 @@ func hashToken(token string) []byte {
 // plausibleToken rejects input that can't be a token without touching the
 // database.
 func plausibleToken(t string) bool { return len(t) == tokenLen }
+
+// maxIPKeyLen caps keys for clientIP strings that don't parse as an address.
+const maxIPKeyLen = 64
+
+// limiterIP turns clientIP into a rate-limit key. IPv6 addresses collapse to
+// their /64, since one subscriber typically controls a whole /64 and could
+// otherwise rotate through 2^64 keys; IPv4-mapped IPv6 becomes plain IPv4.
+// Anything that isn't an address is truncated.
+func limiterIP(s string) string {
+	s = strings.TrimSpace(s)
+	addr, err := netip.ParseAddr(s)
+	if err != nil {
+		if len(s) > maxIPKeyLen {
+			s = s[:maxIPKeyLen]
+		}
+		return s
+	}
+	addr = addr.WithZone("").Unmap()
+	if addr.Is6() {
+		p, _ := addr.Prefix(64)
+		return p.String()
+	}
+	return addr.String()
+}
 
 func normalizeEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
 
