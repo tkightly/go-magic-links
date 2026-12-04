@@ -111,6 +111,12 @@ type Config struct {
 	// Timing is only approximately equal: a commit costs slightly more than a
 	// rollback (see the README's Timing section). An error is returned to the caller
 	// unchanged. Nil allows everyone.
+	//
+	// Allow also runs again in Verify, so access revoked after a link was
+	// sent stops that link working: Verify returns ErrInvalidLink and SignIn
+	// is not called. Because it can run twice per sign-in, Allow should be a
+	// pure check without side effects. In Verify the Link has Email, State
+	// and ExpiresAt set, as for SignIn.
 	Allow func(ctx context.Context, tx *sql.Tx, l Link) (bool, error)
 
 	// Send queues the sign-in email. l.URL holds the raw token; whatever
@@ -369,7 +375,8 @@ func (a *Auth) sendLink(ctx context.Context, email, clientIP string, state any, 
 	return binding, nil
 }
 
-// Verify consumes a link's token and starts a session. Every other
+// Verify consumes a link's token and starts a session. It re-runs Allow, and
+// returns ErrInvalidLink if the address is no longer allowed. Every other
 // outstanding link for the same address is revoked too. The Link is returned
 // too, so the caller can act on its State (e.g. choose where to redirect).
 // clientIP is the rate-limit key, with the same requirements as for
@@ -429,6 +436,18 @@ func (a *Auth) VerifyBound(ctx context.Context, token, binding, clientIP string)
 		link.ExpiresAt = time.Unix(expires, 0)
 		if state.Valid {
 			link.State = json.RawMessage(state.String)
+		}
+
+		// Access may have been revoked since the link was sent. Rolling back
+		// leaves the link to expire; it can never sign anyone in.
+		if a.cfg.Allow != nil {
+			allowed, err := a.cfg.Allow(ctx, tx, link)
+			if err != nil {
+				return err
+			}
+			if !allowed {
+				return ErrInvalidLink
+			}
 		}
 
 		userID, err := a.cfg.SignIn(ctx, tx, link)

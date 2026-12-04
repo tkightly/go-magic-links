@@ -254,13 +254,15 @@ know about.
 | Housekeeping | Expired links and sessions are pruned as part of normal calls, so there is no `Cleanup` to schedule. |
 | Rate limits | In memory, per process (see [Requirements](#requirements)). A global cap per hour (default 300, `Limits.LinksPerHour`, negative disables) plus per IP, per address and IP pair (per 15 min and per day) and per address across all IPs (a high daily backstop) on link requests, and per IP on verifications. Per-address limits are keyed by IP too, so someone else requesting a known address can't use up its owner's allowance. All link limits are checked and recorded together under one lock, so a refused request doesn't use up the others and concurrent requests can't overshoot a limit. IPv6 clients are counted per /64, and each limiter holds at most 100,000 keys (arbitrary keys are evicted beyond that), so memory stays bounded. |
 | Not revealing who can sign in | For a disallowed address the module does the same work (insert, `Send`) and then rolls back. The response and any `Send` error are the same either way, and limits apply to every address alike. Timing is only approximately equal: see [Timing](#timing). |
+| Revoked access | `Allow` runs again in `Verify`, so a link sent before access was revoked stops working (`ErrInvalidLink`) rather than waiting out its 15 minutes. |
 | Email normalisation | Addresses are trimmed and lower-cased before any hook sees them. `SendLink` returns `ErrInvalidEmail` (before `Allow` or `Send` run) unless the address is a single plain `local@domain` of at most 254 bytes: no commas, whitespace, control characters or display names. |
 | Schema | Its own `magiclink_links` and `magiclink_sessions` tables, created and upgraded by `New`; its version is kept in its own `magiclink_schema` table, never the app's. |
 
 **What stays with the app** is policy that really differs between apps,
 passed in through hooks rather than options:
 
-- **`Allow`**: timer checks an allowlist. secret-gift-exchange allows
+- **`Allow`**: runs when a link is requested and again when it is verified,
+  so keep it a side-effect-free check. timer checks an allowlist. secret-gift-exchange allows
   organisers and people it already knows, plus anyone holding a join link.
 - **`Send`**: each app has its own outbox, templates and daily email budget.
 - **`SignIn`**: each app owns its `users` table. timer creates default

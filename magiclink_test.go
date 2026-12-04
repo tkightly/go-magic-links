@@ -373,6 +373,43 @@ func TestDisallowedAddressLooksTheSameButNothingIsKept(t *testing.T) {
 	}
 }
 
+func TestAccessRevokedBeforeVerifyRefusesTheLink(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	if err := a.auth.SendLink(ctx, "amy@example.com", "1.2.3.4", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, tokens := a.outbox(t)
+
+	a.allowed["amy@example.com"] = false // revoked within the link's lifetime
+	if _, _, err := a.auth.Verify(ctx, tokens[0], "1.2.3.4"); !errors.Is(err, magiclink.ErrInvalidLink) {
+		t.Fatalf("err = %v, want ErrInvalidLink", err)
+	}
+	if n := a.count(t, "magiclink_sessions"); n != 0 {
+		t.Fatalf("%d sessions for a revoked address, want 0", n)
+	}
+	if n := a.count(t, "users"); n != 0 {
+		t.Fatalf("%d users created for a revoked address, want 0", n)
+	}
+}
+
+func TestAllowErrorAtVerifyReachesTheCaller(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	_ = a.auth.SendLink(ctx, "amy@example.com", "1.2.3.4", nil)
+	_, tokens := a.outbox(t)
+	errDown := errors.New("allowlist unavailable")
+	a.auth, _ = magiclink.New(ctx, magiclink.Config{
+		DB: a.db, LinkURL: "https://app.example.com/v", Now: func() time.Time { return a.now },
+		Allow:  func(context.Context, *sql.Tx, magiclink.Link) (bool, error) { return false, errDown },
+		Send:   func(context.Context, *sql.Tx, magiclink.Link) error { return nil },
+		SignIn: func(context.Context, *sql.Tx, magiclink.Link) (string, error) { return "1", nil },
+	})
+	if _, _, err := a.auth.Verify(ctx, tokens[0], "1.2.3.4"); !errors.Is(err, errDown) {
+		t.Fatalf("err = %v, want the Allow error", err)
+	}
+}
+
 func TestSendErrorsReachTheCallerEitherWay(t *testing.T) {
 	a := newApp(t)
 	errBudget := errors.New("budget spent")
