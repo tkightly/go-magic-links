@@ -346,25 +346,25 @@ func TestLinkRequestsAreRateLimited(t *testing.T) {
 	ctx := context.Background()
 	send := func(email, ip string) error { return a.auth.SendLink(ctx, email, ip, nil) }
 
-	// Per address, from different IPs; the same for unknown addresses.
+	// Per address and IP; the same for unknown addresses.
 	for _, email := range []string{"amy@example.com", "eve@example.com"} {
-		for i, ip := range []string{"10.0.0.1", "10.0.0.2"} {
-			if err := send(email, ip); err != nil {
+		for i := range 2 {
+			if err := send(email, "10.0.0.1"); err != nil {
 				t.Fatalf("%s #%d: %v", email, i, err)
 			}
 		}
-		if err := send(email, "10.0.0.3"); !errors.Is(err, magiclink.ErrRateLimited) {
+		if err := send(email, "10.0.0.1"); !errors.Is(err, magiclink.ErrRateLimited) {
 			t.Fatalf("%s 3rd in 15 min: err = %v, want ErrRateLimited", email, err)
 		}
 	}
 	// The refused request didn't count: after 15 minutes one more is allowed,
 	// then the daily limit (3) applies.
 	a.now = a.now.Add(15 * time.Minute)
-	if err := send("amy@example.com", "10.0.0.4"); err != nil {
+	if err := send("amy@example.com", "10.0.0.1"); err != nil {
 		t.Fatal(err)
 	}
 	a.now = a.now.Add(15 * time.Minute)
-	if err := send("amy@example.com", "10.0.0.4"); !errors.Is(err, magiclink.ErrRateLimited) {
+	if err := send("amy@example.com", "10.0.0.1"); !errors.Is(err, magiclink.ErrRateLimited) {
 		t.Fatalf("4th in a day: err = %v, want ErrRateLimited", err)
 	}
 
@@ -399,6 +399,36 @@ func TestConcurrentLinkRequestsDoNotOvershootLimits(t *testing.T) {
 	wg.Wait()
 	if got := ok.Load(); got != 3 {
 		t.Fatalf("%d concurrent requests succeeded, want exactly 3", got)
+	}
+}
+
+// Other people's requests for an address must not lock its owner out.
+func TestOthersCannotUseUpAnAddressesAllowance(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) {
+		c.Limits = magiclink.Limits{LinksPerEmailPer15Min: 2, LinksPerEmailPerDay: 3, LinksPerEmailTotalPerDay: 8}
+	})
+	ctx := context.Background()
+	send := func(ip string) error { return a.auth.SendLink(ctx, "amy@example.com", ip, nil) }
+
+	// An attacker on several IPs uses up the per-address allowance of each.
+	for _, ip := range []string{"10.6.6.1", "10.6.6.2", "10.6.6.3"} {
+		for range 2 {
+			if err := send(ip); err != nil {
+				t.Fatalf("attacker %s: %v", ip, err)
+			}
+		}
+	}
+	// The victim, from their own IP, can still sign in.
+	if err := send("10.1.1.1"); err != nil {
+		t.Fatalf("victim locked out: %v", err)
+	}
+
+	// The per-address total across all IPs is still capped (6+1 used, cap 8).
+	if err := send("10.6.6.4"); err != nil {
+		t.Fatal(err)
+	}
+	if err := send("10.1.1.1"); !errors.Is(err, magiclink.ErrRateLimited) {
+		t.Fatalf("over the total cap: err = %v, want ErrRateLimited", err)
 	}
 }
 
