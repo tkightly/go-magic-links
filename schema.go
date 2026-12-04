@@ -50,6 +50,11 @@ ALTER TABLE magiclink_sessions_v2 RENAME TO magiclink_sessions;
 CREATE INDEX magiclink_sessions_expires ON magiclink_sessions (expires_at);
 CREATE INDEX magiclink_sessions_user ON magiclink_sessions (user_id);
 `,
+	// 3: sessions record when they were last used, for idle expiry.
+	`
+ALTER TABLE magiclink_sessions ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0;
+UPDATE magiclink_sessions SET last_seen_at = created_at;
+`,
 }
 
 // migrate applies every migration not yet recorded, in one transaction, so
