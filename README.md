@@ -89,6 +89,50 @@ auth.SendLink(ctx, email, ip, joinState{GroupID: 7, Name: "Amy"})
 If `SignIn` returns an error (say registration has closed), the transaction
 rolls back and the link stays unused.
 
+#### State is untrusted if you build it from a request
+
+The module stores `state` on the server and never puts it in the emailed URL,
+so the person who clicks the link can't alter it. But it does no validation:
+whatever your handler passes to `SendLink` is handed back unchanged. If any of
+it comes from the request that asked for the link (a `?next=` parameter, a
+group ID from a form), the *requester* chose it, and that is not necessarily
+the person who clicks. An attacker can ask for a link to a victim's address
+with a state of their choosing.
+
+Treat such values as untrusted, and check them in `Allow` (before the email is
+queued) and again in `SignIn` and after `Verify`. In particular, never
+redirect to a URL taken straight from `State`: that is an open redirect.
+Store a target path and validate it:
+
+```go
+type linkState struct {
+	Next string `json:"next"` // from the request: untrusted
+}
+
+// safeNext allows only same-site paths such as "/groups/7".
+func safeNext(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil ||
+		!strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") ||
+		strings.ContainsAny(next, "\\\r\n") {
+		return "/"
+	}
+	return next
+}
+
+// POST /auth/link
+auth.SendLink(ctx, email, ip, linkState{Next: safeNext(r.FormValue("next"))})
+
+// POST /auth/verify
+session, link, err := auth.Verify(ctx, token, ip)
+var st linkState
+_ = json.Unmarshal(link.State, &st) // tolerate empty state
+http.Redirect(w, r, safeNext(st.Next), http.StatusSeeOther) // validate again
+```
+
+Better still, keep the request out of it: store an ID or an enum (`"join"`,
+group 7) and map it to a path in your own code.
+
 ### Handling the link safely
 
 The token travels in the emailed URL's query string (`?token=…`), and a link

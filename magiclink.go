@@ -62,6 +62,9 @@ type Link struct {
 	URL       string
 	ExpiresAt time.Time
 	// State is whatever was passed to SendLink, JSON-encoded; nil if none.
+	// It is not validated: if it was built from the requester's input, treat
+	// it as untrusted (check it in Allow and SignIn, and never redirect to a
+	// raw URL taken from it).
 	// Use it to carry what should happen on sign-in (e.g. "join group 7").
 	State json.RawMessage
 }
