@@ -98,8 +98,9 @@ type Config struct {
 	LinkURL string
 
 	// Allow reports whether a link may be sent. When it says no, the module
-	// does the same work and rolls it back, so neither the response nor its
-	// timing reveals who may sign in. An error is returned to the caller
+	// does the same work and rolls it back, so the response is identical.
+	// Timing is only approximately equal: a commit costs slightly more than a
+	// rollback (see the README's Timing section). An error is returned to the caller
 	// unchanged. Nil allows everyone.
 	Allow func(ctx context.Context, tx *sql.Tx, l Link) (bool, error)
 
@@ -110,7 +111,10 @@ type Config struct {
 	Send func(ctx context.Context, tx *sql.Tx, l Link) error
 
 	// AfterSend, if set, runs once a queued email has been committed (never
-	// for disallowed addresses), e.g. to wake the app's outbox worker.
+	// for disallowed addresses), e.g. to wake the app's outbox worker. It runs
+	// synchronously inside SendLink and only for allowed addresses, so it must
+	// be non-blocking (a cheap signal, no I/O or waiting): a slow AfterSend
+	// reveals which addresses are allowed.
 	AfterSend func()
 
 	// SignIn runs when a link is verified, and returns the ID of the user

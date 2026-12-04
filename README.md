@@ -22,7 +22,7 @@ auth, err := magiclink.New(ctx, magiclink.Config{
 	Send: func(ctx context.Context, tx *sql.Tx, l magiclink.Link) error {
 		return enqueue(ctx, tx, l.Email, "magic_link", l.URL, l.ExpiresAt)
 	},
-	// Wake the outbox worker once the email is committed.
+	// Wake the outbox worker once the email is committed. Must not block.
 	AfterSend: worker.Wake,
 	// Map a verified email to your user ID (create the user on first sign-in).
 	SignIn: func(ctx context.Context, tx *sql.Tx, l magiclink.Link) (string, error) {
@@ -214,7 +214,7 @@ know about.
 | Expiry | Links (15 min) and sessions (30 days, absolute) can be configured. Setting `SessionIdleTTL` also ends sessions unused for that long; each `Authenticate` extends the idle deadline, never past the absolute one. Off by default. Session tokens are not rotated on use. |
 | Housekeeping | Expired links and sessions are pruned as part of normal calls, so there is no `Cleanup` to schedule. |
 | Rate limits | In memory, per process (see [Requirements](#requirements)). A global cap per hour (default 300, `Limits.LinksPerHour`, negative disables) plus per IP, per address and IP pair (per 15 min and per day) and per address across all IPs (a high daily backstop) on link requests, and per IP on verifications. Per-address limits are keyed by IP too, so someone else requesting a known address can't use up its owner's allowance. All link limits are checked and recorded together under one lock, so a refused request doesn't use up the others and concurrent requests can't overshoot a limit. IPv6 clients are counted per /64, and each limiter holds at most 100,000 keys (arbitrary keys are evicted beyond that), so memory stays bounded. |
-| Not revealing who can sign in | For a disallowed address the module does the same work (insert, `Send`) and then rolls back. The response, the timing and any `Send` error are the same either way, and limits apply to every address alike. |
+| Not revealing who can sign in | For a disallowed address the module does the same work (insert, `Send`) and then rolls back. The response and any `Send` error are the same either way, and limits apply to every address alike. Timing is only approximately equal: see [Timing](#timing). |
 | Email normalisation | Addresses are trimmed and lower-cased before any hook sees them. `SendLink` returns `ErrInvalidEmail` (before `Allow` or `Send` run) unless the address is a single plain `local@domain` of at most 254 bytes: no commas, whitespace, control characters or display names. |
 | Schema | Its own `magiclink_links` and `magiclink_sessions` tables, created and upgraded by `New`; its version is kept in its own `magiclink_schema` table, never the app's. |
 
@@ -248,6 +248,22 @@ one-connection pool, so touching `DB` inside a hook would deadlock.
   passing a `clientIP` string.
 - There is no "re-check access on every request" option. timer does that in
   three lines with `SignOutUser`. secret-gift-exchange doesn't need it.
+
+### Timing
+
+`SendLink` does not make allowed and disallowed addresses take exactly the
+same time. An allowed address commits its transaction and a disallowed one
+rolls back, which is cheaper. In a local measurement the median gap was
+17-40 µs; it will be larger where a commit pays the full fsync cost (e.g.
+Linux). Network jitter and the rate limits make this impractical to exploit
+over the network, but it is a small side channel, not an absence of one.
+
+`AfterSend` is a much bigger one, because it runs synchronously inside
+`SendLink`, and only for allowed addresses. **It must be non-blocking**: do
+no I/O or waiting in it, only a cheap signal such as a non-blocking channel
+send or `sync.Cond` broadcast. Do real work (sending the email) in your own
+worker goroutine. The same goes for the app's `Send` hook, which runs for
+every address but whose cost should not depend on `Allow`'s answer.
 
 ## Requirements
 
