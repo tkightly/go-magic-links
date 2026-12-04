@@ -6,7 +6,9 @@ on:
     branches: [main]
   schedule:
     # Weekly, so newly published vulnerabilities fail the build even
-    # without code changes.
+    # without code changes. The lint job (shared go-lint workflow) runs
+    # govulncheck ./... with the Go version from go.mod (currently 1.27),
+    # covering modernc.org/sqlite and its indirect dependencies.
     - cron: "17 6 * * 1"
 
 permissions:
