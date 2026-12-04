@@ -546,3 +546,48 @@ func TestUpgradeFromV010KeepsSessions(t *testing.T) {
 		t.Fatalf("user_id column type = %q (%v), want TEXT", typ, err)
 	}
 }
+
+func TestMalformedEmailsAreRefusedBeforeAnyHook(t *testing.T) {
+	hooks := 0
+	a := newApp(t, func(c *magiclink.Config) {
+		c.Allow = func(context.Context, *sql.Tx, magiclink.Link) (bool, error) { hooks++; return true, nil }
+		c.Send = func(context.Context, *sql.Tx, magiclink.Link) error { hooks++; return nil }
+	})
+	long := strings.Repeat("a", 250) + "@example.com"
+	bad := map[string]string{
+		"comma list":     "attacker@evil.example,bob@corp.example",
+		"crlf":           "amy@example.com\r\nbcc: eve@evil.example",
+		"newline":        "amy@example.com\nbcc: eve@evil.example",
+		"tab":            "amy@example.com\tx",
+		"nul":            "amy@example.com\x00",
+		"display name":   "Amy <amy@example.com>",
+		"angle brackets": "<amy@example.com>",
+		"quoted comma":   `"a,b"@example.com`,
+		"two addresses":  "amy@example.com amy2@example.com",
+		"not an address": "hello",
+		"no domain":      "amy@",
+		"too long":       long,
+		"huge":           strings.Repeat("a", 100_000) + "@example.com",
+	}
+	for name, email := range bad {
+		err := a.auth.SendLink(context.Background(), email, "1.2.3.4", nil)
+		if !errors.Is(err, magiclink.ErrInvalidEmail) {
+			t.Errorf("%s: err = %v, want ErrInvalidEmail", name, err)
+		}
+	}
+	if hooks != 0 {
+		t.Fatalf("hooks ran %d times for malformed addresses", hooks)
+	}
+	if n := a.count(t, "magiclink_links"); n != 0 {
+		t.Fatalf("%d links stored, want 0", n)
+	}
+}
+
+func TestOrdinaryEmailsStillWork(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) { c.Allow = nil })
+	for _, email := range []string{"  Amy@Example.COM ", "first.last+tag@sub.example.co.uk", "o'brien@example.com"} {
+		if err := a.auth.SendLink(context.Background(), email, "1.2.3.4", nil); err != nil {
+			t.Errorf("%q: %v", email, err)
+		}
+	}
+}
