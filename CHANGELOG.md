@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/tkightly/go-magic-links/compare/v0.4.0...v0.4.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** update module modernc.org/sqlite to v1.64.0 ([#28](https://github.com/tkightly/go-magic-links/issues/28)) ([cd4b1d5](https://github.com/tkightly/go-magic-links/commit/cd4b1d5fc226ed37151003a34b76e9498f0d341e))
+
 ## [0.4.0](https://github.com/tkightly/go-magic-links/compare/v0.3.0...v0.4.0) (2026-12-04)
 
 
