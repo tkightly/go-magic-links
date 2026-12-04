@@ -86,7 +86,10 @@ type Config struct {
 
 	// LinkURL is the page that verifies links, e.g.
 	// "https://app.example.com/auth/verify". The token is added as the
-	// "token" query parameter.
+	// "token" query parameter. The page must not call Verify on GET (mail
+	// scanners prefetch links): it should render a form that POSTs the token,
+	// send Referrer-Policy: no-referrer and keep the token out of logs. See
+	// the README.
 	LinkURL string
 
 	// Allow reports whether a link may be sent. When it says no, the module
@@ -341,6 +344,8 @@ func (a *Auth) sendLink(ctx context.Context, email, clientIP string, state any, 
 // too, so the caller can act on its State (e.g. choose where to redirect).
 // clientIP is used only for rate limiting.
 //
+// Call it only from a POST handler, never from the GET that the emailed link
+// opens: mail scanners fetch links and would use up the single-use token.
 // A link sent with SendLinkBound is refused here with ErrWrongDevice; use
 // VerifyBound for those.
 func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Link, error) {

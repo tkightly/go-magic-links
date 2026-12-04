@@ -33,7 +33,7 @@ auth, err := magiclink.New(ctx, magiclink.Config{
 // POST /auth/link — always answer the same way, whether or not the address may sign in.
 err = auth.SendLink(ctx, email, clientIP, nil)
 
-// POST /auth/verify
+// POST /auth/verify (never on GET; see "Handling the link safely")
 session, link, err := auth.Verify(ctx, token, clientIP)  // session.Token goes in a cookie
 
 // Every authenticated request
@@ -88,6 +88,47 @@ auth.SendLink(ctx, email, ip, joinState{GroupID: 7, Name: "Amy"})
 
 If `SignIn` returns an error (say registration has closed), the transaction
 rolls back and the link stays unused.
+
+### Handling the link safely
+
+The token travels in the emailed URL's query string (`?token=…`), and a link
+is single use, so the page at `LinkURL` needs care. This module has no HTTP
+layer, so none of this is enforced for you:
+
+- **Never call `Verify` on a GET.** Mail scanners (Microsoft Safe Links,
+  Mimecast and the like) and link-preview bots fetch URLs in emails, and a
+  GET that verifies would use up the token before the person clicks. Have
+  the GET render a page with a button that POSTs the token to a verify
+  endpoint, and call `Verify` only from that POST. Scanners don't submit
+  forms. Put the token in a hidden form field, not in the POST's URL.
+- **Send `Referrer-Policy: no-referrer`** on that page (and add
+  `<meta name="referrer" content="no-referrer">`), so the token isn't
+  passed in a `Referer` header to any third-party resource or link on it.
+  Load no third-party scripts or images there.
+- **Keep the token out of logs.** Access logs, reverse proxies, APM and
+  error trackers record request URLs, so strip or redact the `token` query
+  parameter from them for the verify path. Don't log the POST body either.
+  Also send `Cache-Control: no-store` on the page.
+- After a successful `Verify`, set the session cookie and redirect to a page
+  without the token in its URL.
+
+```go
+// GET /auth/verify: show a button, never consume the token.
+func verifyPage(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	// html/template escapes the token.
+	page.Execute(w, r.URL.Query().Get("token")) // <form method="post" action="/auth/verify"><input type="hidden" name="token" value="{{.}}"><button>Sign in</button></form>
+}
+
+// POST /auth/verify: the only place Verify is called.
+func verifySubmit(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	session, link, err := auth.Verify(r.Context(), r.PostFormValue("token"), clientIP(r))
+	// ... on success set the cookie from session.Token, then
+	// http.Redirect(w, r, dest, http.StatusSeeOther)
+}
+```
 
 ## Design
 
