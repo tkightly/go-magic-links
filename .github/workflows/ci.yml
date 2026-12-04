@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   test:
-    uses: tkightly/shared-workflows/.github/workflows/go-test.yml@d0c063bc2b4c9bdb4a7e165f12e707da7795e327 # v1.4.0
+    uses: tkightly/shared-workflows/.github/workflows/go-test.yml@746b48cb61a89e9c42d1b97585d6f5d9122bb64d # v1.9.0
 
   lint:
-    uses: tkightly/shared-workflows/.github/workflows/go-lint.yml@d0c063bc2b4c9bdb4a7e165f12e707da7795e327 # v1.4.0
+    uses: tkightly/shared-workflows/.github/workflows/go-lint.yml@746b48cb61a89e9c42d1b97585d6f5d9122bb64d # v1.9.0
