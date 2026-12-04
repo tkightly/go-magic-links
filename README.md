@@ -58,9 +58,32 @@ credential until the link expires (15 minutes by default) or is used.
 - A database copy, backup or snapshot taken while a link is still live (or
   while an undelivered email is still queued) can be used to sign in.
 
-Errors: `ErrInvalidLink`, `ErrInvalidEmail`, `ErrWrongDevice`, `ErrUnauthorized` and
-`ErrRateLimited`. Errors from
-your hooks come back unchanged, so `errors.Is` works on your own error values.
+Errors: `ErrInvalidLink`, `ErrInvalidEmail`, `ErrWrongDevice`, `ErrUnauthorized`,
+`ErrRateLimited` and `ErrNoClientIP`. Errors from your hooks come back
+unchanged, so `errors.Is` works on your own error values.
+
+### The `clientIP` you pass is a trust boundary
+
+The per-IP limits are only as good as the `clientIP` string you give
+`SendLink` and `Verify`. The module cannot check it. Get it wrong and:
+
+- **Empty, or one shared value** (a proxy's own address, an unset header):
+  every visitor shares one bucket, so 10 junk requests an hour block all
+  sign-ins. An empty or blank `clientIP` is rejected with `ErrNoClientIP`,
+  but a shared non-empty value cannot be detected.
+- **A client-controlled value** (a naively trusted `X-Forwarded-For`): an
+  attacker picks a new IP for each request and bypasses the per-IP limits.
+  The per-address limits still apply.
+
+Derive the address from the proxy chain you actually run behind, and ignore
+forwarding headers on requests that did not come through it. Behind
+Cloudflare, use `CF-Connecting-IP`, and only when the request really came
+from Cloudflare (restrict the origin to Cloudflare's address ranges). Behind
+another proxy, take the entry that proxy appended, counting from the right
+of `X-Forwarded-For`, not the leftmost. With no proxy, use the host part of
+`r.RemoteAddr`. The limiter also assumes an outer layer, such as Cloudflare
+WAF rules, that rate-limits before requests reach the app; each consuming
+app has to provide it.
 
 ### Login CSRF and device binding
 
@@ -261,7 +284,7 @@ one-connection pool, so touching `DB` inside a hook would deadlock.
   HTTP handlers that remain in each app are about ten lines each.
 - Rate limits are inside the module, not left to callers, because the
   ordering rules that prevent leaks are easy to get wrong. The only cost is
-  passing a `clientIP` string.
+  passing a `clientIP` string, which you must derive safely (see above).
 - There is no "re-check access on every request" option. timer does that in
   three lines with `SignOutUser`. secret-gift-exchange doesn't need it.
 

@@ -998,3 +998,31 @@ func TestTokenNotInDatabaseAfterDelivery(t *testing.T) {
 		t.Fatal("raw token still in the database after delivery")
 	}
 }
+
+func TestEmptyClientIPIsRejected(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	for _, ip := range []string{"", "  "} {
+		if err := a.auth.SendLink(ctx, "amy@example.com", ip, nil); !errors.Is(err, magiclink.ErrNoClientIP) {
+			t.Fatalf("SendLink(ip=%q) err = %v, want ErrNoClientIP", ip, err)
+		}
+		bogus := strings.Repeat("x", 43)
+		if _, _, err := a.auth.Verify(ctx, bogus, ip); !errors.Is(err, magiclink.ErrNoClientIP) {
+			t.Fatalf("Verify(ip=%q) err = %v, want ErrNoClientIP", ip, err)
+		}
+	}
+	if to, _ := a.outbox(t); len(to) != 0 {
+		t.Fatalf("emails queued despite empty IP: %v", to)
+	}
+}
+
+func TestBoundVariantsRejectEmptyClientIP(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	if _, err := a.auth.SendLinkBound(ctx, "amy@example.com", " ", nil); !errors.Is(err, magiclink.ErrNoClientIP) {
+		t.Fatalf("SendLinkBound: err = %v, want ErrNoClientIP", err)
+	}
+	if _, _, err := a.auth.VerifyBound(ctx, strings.Repeat("x", 43), "b", ""); !errors.Is(err, magiclink.ErrNoClientIP) {
+		t.Fatalf("VerifyBound: err = %v, want ErrNoClientIP", err)
+	}
+}
