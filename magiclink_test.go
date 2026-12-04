@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -373,6 +375,29 @@ func TestLinkRequestsAreRateLimited(t *testing.T) {
 	}
 	if err := send("other@example.com", "10.9.9.9"); !errors.Is(err, magiclink.ErrRateLimited) {
 		t.Fatalf("6th from one IP: err = %v, want ErrRateLimited", err)
+	}
+}
+
+func TestConcurrentLinkRequestsDoNotOvershootLimits(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) {
+		c.Limits = magiclink.Limits{LinksPerIPPerHour: 100, LinksPerEmailPer15Min: 3, LinksPerEmailPerDay: 100}
+		c.AfterSend = func() {} // the harness's hook isn't goroutine-safe
+	})
+	ctx := context.Background()
+	var ok atomic.Int32
+	var wg sync.WaitGroup
+	for range 40 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := a.auth.SendLink(ctx, "amy@example.com", "10.0.0.1", nil); err == nil {
+				ok.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := ok.Load(); got != 3 {
+		t.Fatalf("%d concurrent requests succeeded, want exactly 3", got)
 	}
 }
 

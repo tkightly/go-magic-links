@@ -78,7 +78,7 @@ know about.
 | Single use | Claiming a link deletes it in the same transaction that creates the session. |
 | Expiry | Links (15 min) and sessions (30 days) can be configured. |
 | Housekeeping | Expired links and sessions are pruned as part of normal calls, so there is no `Cleanup` to schedule. |
-| Rate limits | Per IP, per address per 15 min and per day on link requests, and per IP on verifications. Every limit is checked before any is recorded, so a refused request doesn't use up the others. |
+| Rate limits | Per IP, per address per 15 min and per day on link requests, and per IP on verifications. All link limits are checked and recorded together under one lock, so a refused request doesn't use up the others and concurrent requests can't overshoot a limit. |
 | Not revealing who can sign in | For a disallowed address the module does the same work (insert, `Send`) and then rolls back. The response, the timing and any `Send` error are the same either way, and limits apply to every address alike. |
 | Email normalisation | Addresses are trimmed and lower-cased before any hook sees them. `SendLink` returns `ErrInvalidEmail` (before `Allow` or `Send` run) unless the address is a single plain `local@domain` of at most 254 bytes: no commas, whitespace, control characters or display names. |
 | Schema | Its own `magiclink_links` and `magiclink_sessions` tables, created and upgraded by `New`; its version is kept in its own `magiclink_schema` table, never the app's. |
