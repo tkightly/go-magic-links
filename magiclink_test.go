@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -679,5 +680,57 @@ func TestIPv6IsLimitedPerSlash64(t *testing.T) {
 	}
 	if err := send("e@example.com", "1.2.3.4"); err != nil {
 		t.Fatalf("ipv4: %v", err)
+	}
+}
+
+func TestLinkRequestsHaveAGlobalCap(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) { c.Limits.LinksPerHour = 3 })
+	ctx := context.Background()
+	send := func(i int) error {
+		return a.auth.SendLink(ctx, fmt.Sprintf("u%d@example.com", i), fmt.Sprintf("10.0.0.%d", i), nil)
+	}
+	for i := range 3 {
+		if err := send(i); err != nil {
+			t.Fatalf("#%d: %v", i, err)
+		}
+	}
+	// Different address and IP each time, yet the global cap applies.
+	if err := send(3); !errors.Is(err, magiclink.ErrRateLimited) {
+		t.Fatalf("4th in an hour: err = %v, want ErrRateLimited", err)
+	}
+	a.now = a.now.Add(time.Hour)
+	if err := send(4); err != nil {
+		t.Fatalf("after the window: %v", err)
+	}
+}
+
+func TestGlobalCapCanBeDisabled(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) {
+		c.Limits = magiclink.Limits{LinksPerHour: -1, LinksPerIPPerHour: 1000, LinksPerEmailPer15Min: 1000, LinksPerEmailPerDay: 1000}
+	})
+	for i := range 600 { // more than the default cap
+		if err := a.auth.SendLink(context.Background(), fmt.Sprintf("u%d@example.com", i), "10.0.0.1", nil); err != nil {
+			t.Fatalf("#%d: %v", i, err)
+		}
+	}
+}
+
+func TestGlobalCapDefaultsOn(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) {
+		c.Limits = magiclink.Limits{LinksPerIPPerHour: 100000}
+	})
+	var limited bool
+	for i := range 600 {
+		err := a.auth.SendLink(context.Background(), fmt.Sprintf("u%d@example.com", i), "10.0.0.1", nil)
+		if errors.Is(err, magiclink.ErrRateLimited) {
+			limited = true
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !limited {
+		t.Fatal("default global cap never applied")
 	}
 }

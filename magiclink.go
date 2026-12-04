@@ -121,6 +121,13 @@ type Config struct {
 // per /64. Each window tracks at most 100,000 distinct keys; beyond that
 // arbitrary keys are forgotten, so memory stays bounded.
 type Limits struct {
+	// LinksPerHour caps link emails across all addresses and IPs, to bound
+	// sender-reputation damage from address-spraying. Requests over the cap
+	// get ErrRateLimited whether or not the address is allowed. Set it to a
+	// negative number to disable. Note that a flood can use up the cap and
+	// so delay genuine sign-ins; it trades availability for reputation.
+	LinksPerHour int // default 300
+
 	LinksPerIPPerHour     int // default 10
 	LinksPerEmailPer15Min int // default 3
 	LinksPerEmailPerDay   int // default 10
@@ -131,6 +138,7 @@ type Limits struct {
 type Auth struct {
 	cfg Config
 
+	linksGlobal      *ratelimit.Limiter
 	linksPerIP       *ratelimit.Limiter
 	linksPerEmail    *ratelimit.Limiter
 	linksPerEmailDay *ratelimit.Limiter
@@ -155,6 +163,9 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 		cfg.Now = time.Now
 	}
 	l := &cfg.Limits
+	if l.LinksPerHour == 0 {
+		l.LinksPerHour = 300
+	}
 	l.LinksPerIPPerHour = orDefault(l.LinksPerIPPerHour, 10)
 	l.LinksPerEmailPer15Min = orDefault(l.LinksPerEmailPer15Min, 3)
 	l.LinksPerEmailPerDay = orDefault(l.LinksPerEmailPerDay, 10)
@@ -163,13 +174,17 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 	if err := migrate(ctx, cfg.DB); err != nil {
 		return nil, fmt.Errorf("magiclink: migrate tables: %w", err)
 	}
-	return &Auth{
+	a := &Auth{
 		cfg:              cfg,
 		linksPerIP:       ratelimit.New(l.LinksPerIPPerHour, time.Hour).WithClock(cfg.Now),
 		linksPerEmail:    ratelimit.New(l.LinksPerEmailPer15Min, 15*time.Minute).WithClock(cfg.Now),
 		linksPerEmailDay: ratelimit.New(l.LinksPerEmailPerDay, 24*time.Hour).WithClock(cfg.Now),
 		verifiesPerIP:    ratelimit.New(l.VerifiesPerIPPerHour, time.Hour).WithClock(cfg.Now),
-	}, nil
+	}
+	if l.LinksPerHour > 0 {
+		a.linksGlobal = ratelimit.New(l.LinksPerHour, time.Hour).WithClock(cfg.Now)
+	}
+	return a, nil
 }
 
 // SendLink emails a sign-in link to email, if Allow permits. It returns
@@ -196,12 +211,18 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 	}
 	// Check and record every limit together, so a refused request doesn't
 	// use up the others and concurrent requests can't overshoot any limit.
-	// Limits apply whether or not the address is allowed.
-	if !ratelimit.AllowAll(
+	// Limits apply whether or not the address is allowed. The global cap, when
+	// enabled, always comes first so locks are taken in a consistent order.
+	checks := make([]ratelimit.Check, 0, 4)
+	if a.linksGlobal != nil {
+		checks = append(checks, ratelimit.Check{Limiter: a.linksGlobal, Key: ""})
+	}
+	checks = append(checks,
 		ratelimit.Check{Limiter: a.linksPerIP, Key: clientIP},
 		ratelimit.Check{Limiter: a.linksPerEmail, Key: email},
 		ratelimit.Check{Limiter: a.linksPerEmailDay, Key: email},
-	) {
+	)
+	if !ratelimit.AllowAll(checks...) {
 		return ErrRateLimited
 	}
 
