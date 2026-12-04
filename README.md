@@ -130,6 +130,29 @@ func verifySubmit(w http.ResponseWriter, r *http.Request) {
 }
 ```
 
+## What your app must do
+
+The module has no HTTP layer, so these are the integrating app's job:
+
+- **Session cookie flags.** Put `session.Token` in a cookie set `HttpOnly`,
+  `Secure` and `SameSite=Lax` (or `Strict`), with `Path=/` and an expiry no
+  later than `session.ExpiresAt`. The token is a bearer credential: anyone
+  holding it is signed in, so never log it or put it in a URL or in
+  JavaScript-readable storage. The module doesn't set cookies and can't check
+  this for you.
+- **CSRF protection.** Authenticating by cookie makes every state-changing
+  endpoint (`/auth/link`, `/auth/verify`, sign-out, and all your own POST,
+  PUT, PATCH and DELETE handlers) a CSRF target. Use `SameSite` plus a
+  CSRF token or an `Origin`/`Sec-Fetch-Site` check, and never change state on
+  GET. The module doesn't do this. The emailed link is the one GET that
+  must not call `Verify`; see [Handling the link safely](#handling-the-link-safely).
+- **Don't return raw errors to clients.** Only `ErrInvalidLink`,
+  `ErrUnauthorized`, `ErrRateLimited`, `ErrInvalidEmail` and `ErrWrongDevice`
+  are safe to translate into a response. Any other error from `SendLink`, `Verify`, `Authenticate` and the
+  rest may be a database error (SQL text, table names, file paths) or
+  whatever your own `Allow`, `Send` or `SignIn` hooks returned, unchanged.
+  Log it and answer with a generic 500.
+
 ## Design
 
 The package is built as a *deep module*, in the sense used in *A Philosophy
