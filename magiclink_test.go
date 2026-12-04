@@ -591,3 +591,45 @@ func TestOrdinaryEmailsStillWork(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifyRevokesTheAddressesOtherLinks(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	a.allowed["bob@example.com"] = true
+	for range 3 {
+		if err := a.auth.SendLink(ctx, "amy@example.com", "1.2.3.4", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := a.auth.SendLink(ctx, "bob@example.com", "1.2.3.4", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, tokens := a.outbox(t)
+	if _, _, err := a.auth.Verify(ctx, tokens[1], "1.2.3.4"); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 2} {
+		if _, _, err := a.auth.Verify(ctx, tokens[i], "1.2.3.4"); !errors.Is(err, magiclink.ErrInvalidLink) {
+			t.Fatalf("sibling link %d: err = %v, want ErrInvalidLink", i, err)
+		}
+	}
+	if _, _, err := a.auth.Verify(ctx, tokens[3], "1.2.3.4"); err != nil {
+		t.Fatalf("another address's link was revoked: %v", err)
+	}
+}
+
+func TestFailedSignInKeepsTheOtherLinks(t *testing.T) {
+	a := newApp(t)
+	ctx := context.Background()
+	_ = a.auth.SendLink(ctx, "amy@example.com", "1.2.3.4", nil)
+	_ = a.auth.SendLink(ctx, "amy@example.com", "1.2.3.4", nil)
+	_, tokens := a.outbox(t)
+	a.signInErr = errors.New("boom")
+	if _, _, err := a.auth.Verify(ctx, tokens[0], "1.2.3.4"); err == nil {
+		t.Fatal("want error")
+	}
+	a.signInErr = nil
+	if _, _, err := a.auth.Verify(ctx, tokens[1], "1.2.3.4"); err != nil {
+		t.Fatalf("other link lost after failed sign-in: %v", err)
+	}
+}

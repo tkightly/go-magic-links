@@ -242,7 +242,8 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 	return err
 }
 
-// Verify consumes a link's token and starts a session. The Link is returned
+// Verify consumes a link's token and starts a session. Every other
+// outstanding link for the same address is revoked too. The Link is returned
 // too, so the caller can act on its State (e.g. choose where to redirect).
 // clientIP is used only for rate limiting.
 func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Link, error) {
@@ -285,6 +286,12 @@ func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Lin
 		}
 		if userID == "" {
 			return errors.New("magiclink: SignIn returned an empty user ID")
+		}
+
+		// Revoke the address's other outstanding links, so a successful
+		// sign-in leaves none live. Same tx: a failure restores them.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM magiclink_links WHERE email = ?`, link.Email); err != nil {
+			return err
 		}
 
 		if _, err := tx.ExecContext(ctx, `DELETE FROM magiclink_sessions WHERE expires_at <= ?`, now.Unix()); err != nil {
