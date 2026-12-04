@@ -190,14 +190,16 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 		}
 		stateJSON = b
 	}
-	// Check every limit before recording any, so a refused request doesn't
-	// use up the others. Limits apply whether or not the address is allowed.
-	if a.linksPerIP.Exceeded(clientIP) || a.linksPerEmail.Exceeded(email) || a.linksPerEmailDay.Exceeded(email) {
+	// Check and record every limit together, so a refused request doesn't
+	// use up the others and concurrent requests can't overshoot any limit.
+	// Limits apply whether or not the address is allowed.
+	if !ratelimit.AllowAll(
+		ratelimit.Check{Limiter: a.linksPerIP, Key: clientIP},
+		ratelimit.Check{Limiter: a.linksPerEmail, Key: email},
+		ratelimit.Check{Limiter: a.linksPerEmailDay, Key: email},
+	) {
 		return ErrRateLimited
 	}
-	a.linksPerIP.Record(clientIP)
-	a.linksPerEmail.Record(email)
-	a.linksPerEmailDay.Record(email)
 
 	token := newToken()
 	now := a.cfg.Now()

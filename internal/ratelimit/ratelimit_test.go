@@ -1,6 +1,8 @@
 package ratelimit
 
 import (
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -56,5 +58,47 @@ func TestIdleKeysAreDropped(t *testing.T) {
 	}
 	if len(l.events) > 1100 {
 		t.Fatalf("%d keys retained", len(l.events))
+	}
+}
+
+func TestAllowAllIsAllOrNothing(t *testing.T) {
+	now := time.Unix(1_000_000, 0)
+	clock := func() time.Time { return now }
+	a := New(5, time.Minute).WithClock(clock)
+	b := New(1, time.Minute).WithClock(clock)
+
+	if !AllowAll(Check{a, "k"}, Check{b, "k"}) {
+		t.Fatal("first request refused")
+	}
+	// b is full, so a must not be charged for the refused request.
+	for range 3 {
+		if AllowAll(Check{a, "k"}, Check{b, "k"}) {
+			t.Fatal("allowed past b's limit")
+		}
+	}
+	for i := range 4 {
+		if !a.Allow("k") {
+			t.Fatalf("a was charged by refused requests (refused at %d)", i)
+		}
+	}
+}
+
+func TestAllowAllNeverOvershootsConcurrently(t *testing.T) {
+	a := New(10, time.Hour)
+	b := New(10, time.Hour)
+	var allowed atomic.Int32
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if AllowAll(Check{a, "k"}, Check{b, "k"}) {
+				allowed.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := allowed.Load(); got != 10 {
+		t.Fatalf("allowed %d, want exactly 10", got)
 	}
 }
