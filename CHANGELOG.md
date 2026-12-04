@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/tkightly/go-magic-links/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* optional device binding for links to prevent login CSRF ([#41](https://github.com/tkightly/go-magic-links/issues/41)) ([0ea33e0](https://github.com/tkightly/go-magic-links/commit/0ea33e0db143e5540fdccf48a12d7c97aec1ac63))
+* optional idle expiry for sessions ([#44](https://github.com/tkightly/go-magic-links/issues/44)) ([39a0345](https://github.com/tkightly/go-magic-links/commit/39a034523850e29ef75452489786d8eb7dd25d5d))
+
+
+### Bug Fixes
+
+* add a global hourly cap on outgoing link emails ([#40](https://github.com/tkightly/go-magic-links/issues/40)) ([772ea6d](https://github.com/tkightly/go-magic-links/commit/772ea6d032c7bd1ca3858862c44eca2180e6757f))
+* bound rate limiter memory ([#38](https://github.com/tkightly/go-magic-links/issues/38)) ([cd1d8f1](https://github.com/tkightly/go-magic-links/commit/cd1d8f1787d9e306a94aade11e9d57162ca512c8))
+* check and record link rate limits atomically ([#39](https://github.com/tkightly/go-magic-links/issues/39)) ([b051d3a](https://github.com/tkightly/go-magic-links/commit/b051d3adc38a1b05017371000211fd7425dd6bcc))
+* key per-address link limits by IP so others can't lock a user out ([#46](https://github.com/tkightly/go-magic-links/issues/46)) ([643cb97](https://github.com/tkightly/go-magic-links/commit/643cb9710ea54dd4706f6110b7aa59d89d15e7d5))
+* reject malformed email addresses in SendLink ([#43](https://github.com/tkightly/go-magic-links/issues/43)) ([be965d6](https://github.com/tkightly/go-magic-links/commit/be965d644500e754b7c5eba7b0ecdce70cfacd92))
+* revoke an address's other live links on successful Verify ([#36](https://github.com/tkightly/go-magic-links/issues/36)) ([05e111f](https://github.com/tkightly/go-magic-links/commit/05e111ffaf4569fe0cc51b91d832aa481e6b01c8))
+
 ## [0.2.0](https://github.com/tkightly/go-magic-links/compare/v0.1.0...v0.2.0) (2026-11-22)
 
 
