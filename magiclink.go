@@ -128,10 +128,18 @@ type Limits struct {
 	// so delay genuine sign-ins; it trades availability for reputation.
 	LinksPerHour int // default 300
 
-	LinksPerIPPerHour     int // default 10
+	LinksPerIPPerHour int // default 10
+	// LinksPerEmailPer15Min and LinksPerEmailPerDay count requests for one
+	// address from one IP, so someone else asking for an address can't use
+	// up its owner's allowance.
 	LinksPerEmailPer15Min int // default 3
 	LinksPerEmailPerDay   int // default 10
-	VerifiesPerIPPerHour  int // default max(30, 3 × LinksPerIPPerHour)
+	// LinksPerEmailTotalPerDay counts requests for one address from every
+	// IP, to bound mail sent to it by a client with many IPs. It is a
+	// backstop and should be well above the per-IP limits, because anyone
+	// who reaches it blocks the address's owner too.
+	LinksPerEmailTotalPerDay int // default 10 × LinksPerEmailPerDay
+	VerifiesPerIPPerHour     int // default max(30, 3 × LinksPerIPPerHour)
 }
 
 // Auth signs people in. It is safe for concurrent use.
@@ -142,6 +150,7 @@ type Auth struct {
 	linksPerIP       *ratelimit.Limiter
 	linksPerEmail    *ratelimit.Limiter
 	linksPerEmailDay *ratelimit.Limiter
+	linksPerEmailAll *ratelimit.Limiter
 	verifiesPerIP    *ratelimit.Limiter
 }
 
@@ -169,6 +178,7 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 	l.LinksPerIPPerHour = orDefault(l.LinksPerIPPerHour, 10)
 	l.LinksPerEmailPer15Min = orDefault(l.LinksPerEmailPer15Min, 3)
 	l.LinksPerEmailPerDay = orDefault(l.LinksPerEmailPerDay, 10)
+	l.LinksPerEmailTotalPerDay = orDefault(l.LinksPerEmailTotalPerDay, 10*l.LinksPerEmailPerDay)
 	l.VerifiesPerIPPerHour = orDefault(l.VerifiesPerIPPerHour, max(30, 3*l.LinksPerIPPerHour))
 
 	if err := migrate(ctx, cfg.DB); err != nil {
@@ -179,6 +189,7 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 		linksPerIP:       ratelimit.New(l.LinksPerIPPerHour, time.Hour).WithClock(cfg.Now),
 		linksPerEmail:    ratelimit.New(l.LinksPerEmailPer15Min, 15*time.Minute).WithClock(cfg.Now),
 		linksPerEmailDay: ratelimit.New(l.LinksPerEmailPerDay, 24*time.Hour).WithClock(cfg.Now),
+		linksPerEmailAll: ratelimit.New(l.LinksPerEmailTotalPerDay, 24*time.Hour).WithClock(cfg.Now),
 		verifiesPerIP:    ratelimit.New(l.VerifiesPerIPPerHour, time.Hour).WithClock(cfg.Now),
 	}
 	if l.LinksPerHour > 0 {
@@ -211,16 +222,21 @@ func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) 
 	}
 	// Check and record every limit together, so a refused request doesn't
 	// use up the others and concurrent requests can't overshoot any limit.
-	// Limits apply whether or not the address is allowed. The global cap, when
-	// enabled, always comes first so locks are taken in a consistent order.
-	checks := make([]ratelimit.Check, 0, 4)
+	// Limits apply whether or not the address is allowed. The per-address
+	// limits are keyed by address and IP, so other people's requests can't
+	// lock the address's owner out; the per-address total is a backstop.
+	// The global cap, when enabled, always comes first so locks are taken in
+	// a consistent order.
+	pair := email + "\x00" + clientIP
+	checks := make([]ratelimit.Check, 0, 5)
 	if a.linksGlobal != nil {
 		checks = append(checks, ratelimit.Check{Limiter: a.linksGlobal, Key: ""})
 	}
 	checks = append(checks,
 		ratelimit.Check{Limiter: a.linksPerIP, Key: clientIP},
-		ratelimit.Check{Limiter: a.linksPerEmail, Key: email},
-		ratelimit.Check{Limiter: a.linksPerEmailDay, Key: email},
+		ratelimit.Check{Limiter: a.linksPerEmail, Key: pair},
+		ratelimit.Check{Limiter: a.linksPerEmailDay, Key: pair},
+		ratelimit.Check{Limiter: a.linksPerEmailAll, Key: email},
 	)
 	if !ratelimit.AllowAll(checks...) {
 		return ErrRateLimited
