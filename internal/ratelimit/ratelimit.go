@@ -14,13 +14,52 @@ type Limiter struct {
 	Window time.Duration
 	now    func() time.Time
 
+	maxKeys int
+
 	mu     sync.Mutex
 	events map[string][]time.Time
 	calls  int
 }
 
+// DefaultMaxKeys is how many distinct keys a Limiter tracks by default.
+const DefaultMaxKeys = 100_000
+
 func New(max int, window time.Duration) *Limiter {
-	return &Limiter{Max: max, Window: window, now: time.Now, events: map[string][]time.Time{}}
+	return &Limiter{Max: max, Window: window, now: time.Now, maxKeys: DefaultMaxKeys, events: map[string][]time.Time{}}
+}
+
+// WithMaxKeys caps the number of distinct keys tracked. When a new key
+// arrives at the cap, expired keys are dropped first; if the table is still
+// full, an arbitrary other key is evicted to make room. That bounds memory
+// whatever keys callers send, at the price that an attacker who floods
+// distinct keys can make the limiter forget some real ones.
+func (l *Limiter) WithMaxKeys(n int) *Limiter {
+	l.maxKeys = n
+	return l
+}
+
+// Len returns the number of keys currently tracked.
+func (l *Limiter) Len() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.events)
+}
+
+// add appends an event for key, making room first if key is new and the
+// table is full.
+func (l *Limiter) add(key string, recent []time.Time, now time.Time) {
+	if _, ok := l.events[key]; !ok && l.maxKeys > 0 && len(l.events) >= l.maxKeys {
+		for k := range l.events {
+			l.prune(k, now)
+		}
+		for k := range l.events {
+			if len(l.events) < l.maxKeys {
+				break
+			}
+			delete(l.events, k)
+		}
+	}
+	l.events[key] = append(recent, now)
 }
 
 // WithClock replaces the clock, for tests.
@@ -39,7 +78,7 @@ func (l *Limiter) Allow(key string) bool {
 	if len(recent) >= l.Max {
 		return false
 	}
-	l.events[key] = append(recent, now)
+	l.add(key, recent, now)
 	l.sweep(now)
 	return true
 }
@@ -70,7 +109,7 @@ func AllowAll(checks ...Check) bool {
 		}
 	}
 	for i, c := range checks {
-		c.Limiter.events[c.Key] = append(c.Limiter.events[c.Key], nows[i])
+		c.Limiter.add(c.Key, c.Limiter.events[c.Key], nows[i])
 		c.Limiter.sweep(nows[i])
 	}
 	return true
@@ -90,7 +129,7 @@ func (l *Limiter) Record(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := l.now()
-	l.events[key] = append(l.prune(key, now), now)
+	l.add(key, l.prune(key, now), now)
 	l.sweep(now)
 }
 

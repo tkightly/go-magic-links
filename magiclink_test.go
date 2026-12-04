@@ -658,3 +658,26 @@ func TestFailedSignInKeepsTheOtherLinks(t *testing.T) {
 		t.Fatalf("other link lost after failed sign-in: %v", err)
 	}
 }
+
+func TestIPv6IsLimitedPerSlash64(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) { c.Limits.LinksPerIPPerHour = 2 })
+	ctx := context.Background()
+	send := func(email, ip string) error { return a.auth.SendLink(ctx, email, ip, nil) }
+
+	// Rotating within one /64 doesn't escape the limit.
+	for i, ip := range []string{"2001:db8:1:2::1", "2001:db8:1:2:abcd:1:2:3"} {
+		if err := send("a"+string(rune('a'+i))+"@example.com", ip); err != nil {
+			t.Fatalf("#%d: %v", i, err)
+		}
+	}
+	if err := send("c@example.com", "2001:db8:1:2:dead:beef:0:1"); !errors.Is(err, magiclink.ErrRateLimited) {
+		t.Fatalf("3rd from one /64: err = %v, want ErrRateLimited", err)
+	}
+	// A different /64 is separate, and so is IPv4.
+	if err := send("d@example.com", "2001:db8:1:3::1"); err != nil {
+		t.Fatalf("other /64: %v", err)
+	}
+	if err := send("e@example.com", "1.2.3.4"); err != nil {
+		t.Fatalf("ipv4: %v", err)
+	}
+}
