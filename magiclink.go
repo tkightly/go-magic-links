@@ -24,9 +24,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/tkightly/go-magic-links/internal/ratelimit"
 )
@@ -36,6 +38,11 @@ var (
 	ErrInvalidLink = errors.New("magiclink: link is invalid, expired or already used")
 	// ErrUnauthorized means the session token is missing, unknown or expired.
 	ErrUnauthorized = errors.New("magiclink: not signed in")
+	// ErrInvalidEmail means the address is not a single plain address (for
+	// example it holds a comma, a control character or a display name, or is
+	// longer than 254 bytes). It depends only on the input, never on Allow,
+	// so it reveals nothing about who may sign in.
+	ErrInvalidEmail = errors.New("magiclink: invalid email address")
 	// ErrRateLimited means the caller should wait before trying again. It is
 	// returned whether or not the address may sign in, so it reveals nothing.
 	ErrRateLimited = errors.New("magiclink: too many requests")
@@ -162,14 +169,18 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 	}, nil
 }
 
-// SendLink emails a sign-in link to email, if Allow permits. It returns nil
-// when Allow says no, so callers can always answer "if that address can sign
+// SendLink emails a sign-in link to email, if Allow permits. It returns
+// ErrInvalidEmail, before any hook runs, unless email is a single plain
+// address. It returns nil when Allow says no, so callers can always answer "if that address can sign
 // in, we've sent a link". state, if not nil, is JSON-encoded and handed back
 // to the hooks as Link.State. clientIP is used only for rate limiting.
 func (a *Auth) SendLink(ctx context.Context, email, clientIP string, state any) error {
 	email = normalizeEmail(email)
 	if email == "" {
 		return errors.New("magiclink: email is empty")
+	}
+	if !validEmail(email) {
+		return ErrInvalidEmail
 	}
 	var stateJSON json.RawMessage
 	if state != nil {
@@ -382,6 +393,25 @@ func hashToken(token string) []byte {
 func plausibleToken(t string) bool { return len(t) == tokenLen }
 
 func normalizeEmail(e string) string { return strings.ToLower(strings.TrimSpace(e)) }
+
+// maxEmailLen is the longest valid address (RFC 5321 path limit).
+const maxEmailLen = 254
+
+// validEmail reports whether e is exactly one bare addr-spec. Hooks and
+// mailers can then treat it as a single recipient: no list, display name,
+// comment or header-breaking control character gets through.
+func validEmail(e string) bool {
+	if len(e) > maxEmailLen {
+		return false
+	}
+	for _, r := range e {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || r == ',' || r == ';' || r == '<' || r == '>' {
+			return false
+		}
+	}
+	a, err := mail.ParseAddress(e)
+	return err == nil && a.Address == e
+}
 
 func nullable(b []byte) any {
 	if b == nil {
