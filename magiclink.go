@@ -54,6 +54,10 @@ var (
 	// ErrRateLimited means the caller should wait before trying again. It is
 	// returned whether or not the address may sign in, so it reveals nothing.
 	ErrRateLimited = errors.New("magiclink: too many requests")
+	// ErrNoClientIP means clientIP was empty or blank. It is a bug in the
+	// caller, not user input: an empty IP would put every request in one
+	// shared rate-limit bucket.
+	ErrNoClientIP = errors.New("magiclink: clientIP is empty")
 )
 
 // Link is a sign-in link as the hooks see it.
@@ -239,7 +243,11 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 // ErrInvalidEmail, before any hook runs, unless email is a single plain
 // address. It returns nil when Allow says no, so callers can always answer "if that address can sign
 // in, we've sent a link". state, if not nil, is JSON-encoded and handed back
-// to the hooks as Link.State. clientIP is used only for rate limiting.
+// to the hooks as Link.State.
+//
+// clientIP is the rate-limit key and the trust boundary for the per-IP
+// limits: derive it from your real proxy chain (see the README), never from
+// a client-controlled header. An empty clientIP returns ErrNoClientIP.
 //
 // The link works in any browser that opens it, so an attacker can request a
 // link for their own address and trick a victim into opening it (login
@@ -266,6 +274,9 @@ func (a *Auth) SendLinkBound(ctx context.Context, email, clientIP string, state 
 }
 
 func (a *Auth) sendLink(ctx context.Context, email, clientIP string, state any, bind bool) (string, error) {
+	if strings.TrimSpace(clientIP) == "" {
+		return "", ErrNoClientIP
+	}
 	email = normalizeEmail(email)
 	if email == "" {
 		return "", errors.New("magiclink: email is empty")
@@ -359,7 +370,8 @@ func (a *Auth) sendLink(ctx context.Context, email, clientIP string, state any, 
 // Verify consumes a link's token and starts a session. Every other
 // outstanding link for the same address is revoked too. The Link is returned
 // too, so the caller can act on its State (e.g. choose where to redirect).
-// clientIP is used only for rate limiting.
+// clientIP is the rate-limit key, with the same requirements as for
+// SendLink; an empty one returns ErrNoClientIP.
 //
 // Call it only from a POST handler, never from the GET that the emailed link
 // opens: mail scanners fetch links and would use up the single-use token.
@@ -374,6 +386,9 @@ func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Lin
 // cookie. A missing or wrong binding gives ErrWrongDevice and leaves the
 // link unused. Links sent with SendLink ignore the binding.
 func (a *Auth) VerifyBound(ctx context.Context, token, binding, clientIP string) (Session, Link, error) {
+	if strings.TrimSpace(clientIP) == "" {
+		return Session{}, Link{}, ErrNoClientIP
+	}
 	if !plausibleToken(token) {
 		return Session{}, Link{}, ErrInvalidLink
 	}
