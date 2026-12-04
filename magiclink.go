@@ -60,7 +60,10 @@ var (
 type Link struct {
 	// Email is trimmed and lower-cased.
 	Email string
-	// URL is the address to put in the email. Only set for Send.
+	// URL is the address to put in the email. Only set for Send. It contains
+	// the raw token, so it is a sign-in credential until the link expires or
+	// is used: never log it, and clear it from your outbox once the email is
+	// delivered.
 	URL       string
 	ExpiresAt time.Time
 	// State is whatever was passed to SendLink, JSON-encoded; nil if none.
@@ -104,7 +107,9 @@ type Config struct {
 	// unchanged. Nil allows everyone.
 	Allow func(ctx context.Context, tx *sql.Tx, l Link) (bool, error)
 
-	// Send queues the sign-in email. It must only write through tx (e.g. to
+	// Send queues the sign-in email. l.URL holds the raw token; whatever
+	// stores it (an outbox row) holds a working credential, so clear it once
+	// delivered and never log it. It must only write through tx (e.g. to
 	// an outbox table), never deliver directly: the tx is rolled back when
 	// Allow said no, or if anything later fails. Errors are returned to the
 	// caller unchanged, whether or not the address was allowed.
