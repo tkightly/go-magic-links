@@ -12,7 +12,7 @@ import magiclink "github.com/tkightly/go-magic-links"
 ```go
 auth, err := magiclink.New(ctx, magiclink.Config{
 	DB:      db,                                   // *sql.DB (SQLite)
-	LinkURL: "https://app.example.com/auth/verify", // ?token=… is added
+	LinkURL: "https://app.example.com/auth/verify", // must be https (http only for localhost); ?token=… is added
 
 	// Who may be sent a link. Nil allows everyone.
 	Allow: func(ctx context.Context, tx *sql.Tx, l magiclink.Link) (bool, error) {

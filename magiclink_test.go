@@ -656,6 +656,38 @@ func TestNewChecksConfig(t *testing.T) {
 	}
 }
 
+func TestLinkURLRequiresHTTPSExceptLoopback(t *testing.T) {
+	db, _ := sql.Open("sqlite", ":memory:")
+	defer func() { _ = db.Close() }()
+	cfg := magiclink.Config{
+		DB:     db,
+		Send:   func(context.Context, *sql.Tx, magiclink.Link) error { return nil },
+		SignIn: func(context.Context, *sql.Tx, magiclink.Link) (string, error) { return "1", nil },
+	}
+	for u, wantOK := range map[string]bool{
+		"https://app.example.com/v": true,
+		"HTTPS://app.example.com/v": true,
+		"http://localhost/v":        true,
+		"http://localhost:8080/v":   true,
+		"http://app.localhost/v":    true,
+		"http://127.0.0.1:8080/v":   true,
+		"http://127.1.2.3/v":        true,
+		"http://[::1]:8080/v":       true,
+		"http://app.example.com/v":  false,
+		"http://localhost.evil.com": false,
+		"http://10.0.0.1/v":         false,
+		"ftp://localhost/v":         false,
+		"javascript://localhost/v":  false,
+	} {
+		c := cfg
+		c.LinkURL = u
+		_, err := magiclink.New(context.Background(), c)
+		if (err == nil) != wantOK {
+			t.Errorf("LinkURL %q: err = %v, want ok = %v", u, err, wantOK)
+		}
+	}
+}
+
 func TestEmptyUserIDIsRefused(t *testing.T) {
 	a := newApp(t, func(c *magiclink.Config) {
 		c.SignIn = func(context.Context, *sql.Tx, magiclink.Link) (string, error) { return "", nil }
