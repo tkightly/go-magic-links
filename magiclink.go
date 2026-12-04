@@ -3,7 +3,9 @@
 //
 // It owns everything about the mechanism: random tokens (only their SHA-256
 // is stored), link expiry and single use, sessions, rate limits on link
-// requests and verifications, and pruning of expired rows. The app supplies
+// requests and verifications, and pruning of expired rows. Rate limits are
+// held in memory, so the module is only safe to run as a single instance
+// (see Limits). The app supplies
 // policy through three hooks, each run inside the module's transaction:
 //
 //   - Allow decides who may be sent a link.
@@ -139,10 +141,13 @@ type Config struct {
 	Now func() time.Time
 }
 
-// Limits are in-memory sliding windows; they reset when the process
-// restarts. Zero values take the defaults. Client IPv6 addresses are counted
-// per /64. Each window tracks at most 100,000 distinct keys; beyond that
-// arbitrary keys are forgotten, so memory stays bounded.
+// Limits are in-memory sliding windows. They are per process: they reset
+// when the process restarts, and every instance counts separately, so with N
+// instances the effective limits are about N times these values. Run a
+// single instance, or enforce limits again in a shared layer such as a
+// reverse proxy. Zero values take the defaults. Client IPv6 addresses are
+// counted per /64. Each window tracks at most 100,000 distinct keys; beyond
+// that arbitrary keys are forgotten, so memory stays bounded.
 type Limits struct {
 	// LinksPerHour caps link emails across all addresses and IPs, to bound
 	// sender-reputation damage from address-spraying. Requests over the cap
