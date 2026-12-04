@@ -98,10 +98,12 @@ type Config struct {
 
 	// LinkURL is the page that verifies links, e.g.
 	// "https://app.example.com/auth/verify". The token is added as the
-	// "token" query parameter. The page must not call Verify on GET (mail
-	// scanners prefetch links): it should render a form that POSTs the token,
-	// send Referrer-Policy: no-referrer and keep the token out of logs. See
-	// the README.
+	// "token" query parameter. It must be https, because the link is a
+	// bearer credential; plain http is accepted only for localhost, its
+	// subdomains and loopback IP addresses, for development. The page must
+	// not call Verify on GET (mail scanners prefetch links): it should render
+	// a form that POSTs the token, send Referrer-Policy: no-referrer and keep
+	// the token out of logs. See the README.
 	LinkURL string
 
 	// Allow reports whether a link may be sent. When it says no, the module
@@ -200,8 +202,8 @@ func New(ctx context.Context, cfg Config) (*Auth, error) {
 	if cfg.DB == nil || cfg.Send == nil || cfg.SignIn == nil {
 		return nil, errors.New("magiclink: DB, Send and SignIn are required")
 	}
-	if u, err := url.Parse(cfg.LinkURL); err != nil || u.Scheme == "" || u.Host == "" {
-		return nil, fmt.Errorf("magiclink: LinkURL must be an absolute URL, got %q", cfg.LinkURL)
+	if err := checkLinkURL(cfg.LinkURL); err != nil {
+		return nil, err
 	}
 	if cfg.LinkTTL <= 0 {
 		cfg.LinkTTL = 15 * time.Minute
@@ -543,6 +545,32 @@ func (a *Auth) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// checkLinkURL requires an absolute https URL, or http for loopback hosts.
+func checkLinkURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return fmt.Errorf("magiclink: LinkURL must be an absolute URL, got %q", raw)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return nil
+	case "http":
+		if isLoopbackHost(u.Hostname()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("magiclink: LinkURL must use https (http is allowed only for localhost), got %q", raw)
+}
+
+func isLoopbackHost(h string) bool {
+	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
+		return true
+	}
+	ip, err := netip.ParseAddr(h)
+	return err == nil && ip.IsLoopback()
 }
 
 func (a *Auth) linkURL(token string) string {
