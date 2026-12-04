@@ -43,7 +43,7 @@ func newApp(t *testing.T, mutate ...func(*magiclink.Config)) *app {
 	t.Cleanup(func() { _ = db.Close() })
 	if _, err := db.Exec(`
 		CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE);
-		CREATE TABLE outbox (id INTEGER PRIMARY KEY, to_email TEXT NOT NULL, url TEXT NOT NULL, state TEXT);
+		CREATE TABLE outbox (id INTEGER PRIMARY KEY, to_email TEXT NOT NULL, url TEXT, state TEXT, sent INTEGER NOT NULL DEFAULT 0);
 	`); err != nil {
 		t.Fatal(err)
 	}
@@ -93,11 +93,12 @@ func (a *app) outbox(t *testing.T) (to, tokens []string) {
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
-		var e, u string
-		if err := rows.Scan(&e, &u); err != nil {
+		var e string
+		var nu sql.NullString
+		if err := rows.Scan(&e, &nu); err != nil {
 			t.Fatal(err)
 		}
-		parsed, err := url.Parse(u)
+		parsed, err := url.Parse(nu.String)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,6 +109,72 @@ func (a *app) outbox(t *testing.T) (to, tokens []string) {
 		t.Fatal(err)
 	}
 	return to, tokens
+}
+
+// deliver stands in for the outbox worker: once an email is sent it clears
+// the URL, so the raw token doesn't outlive delivery.
+func (a *app) deliver(t *testing.T) {
+	t.Helper()
+	if _, err := a.db.Exec(`UPDATE outbox SET url = NULL, sent = 1`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// dbContains reports whether text appears in any column of any table.
+func (a *app) dbContains(t *testing.T, text string) bool {
+	t.Helper()
+	tables := a.queryAll(t, `SELECT name FROM sqlite_master WHERE type = 'table'`)
+	for _, row := range tables {
+		for _, tb := range row {
+			for _, r := range a.queryAll(t, fmt.Sprintf(`SELECT * FROM %q`, tb)) {
+				for _, v := range r {
+					if strings.Contains(v, text) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+// queryAll returns every row of q with each column as a string.
+func (a *app) queryAll(t *testing.T, q string) [][]string {
+	t.Helper()
+	rows, err := a.db.Query(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rows.Close() }()
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out [][]string
+	for rows.Next() {
+		vals := make([]any, len(cols))
+		ptrs := make([]any, len(cols))
+		for i := range vals {
+			ptrs[i] = &vals[i]
+		}
+		if err := rows.Scan(ptrs...); err != nil {
+			t.Fatal(err)
+		}
+		row := make([]string, len(cols))
+		for i, v := range vals {
+			switch x := v.(type) {
+			case string:
+				row[i] = x
+			case []byte:
+				row[i] = string(x)
+			}
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
 }
 
 func (a *app) count(t *testing.T, table string) int {
@@ -911,5 +978,23 @@ func TestVerifyBoundRevokesOtherLinksOnlyOnSuccess(t *testing.T) {
 	}
 	if _, _, err := a.auth.Verify(ctx, tokens[1], "1.2.3.4"); !errors.Is(err, magiclink.ErrInvalidLink) {
 		t.Fatalf("other link after bound sign-in: err = %v, want ErrInvalidLink", err)
+	}
+}
+
+// A leaked database must not sign anyone in: the module stores only hashes,
+// and the app's outbox must drop the URL once the email is delivered.
+func TestTokenNotInDatabaseAfterDelivery(t *testing.T) {
+	a := newApp(t)
+	if err := a.auth.SendLink(context.Background(), "amy@example.com", "1.2.3.4", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, tokens := a.outbox(t)
+	token := tokens[0]
+	if !a.dbContains(t, token) {
+		t.Fatal("expected the queued outbox row to hold the token until delivery")
+	}
+	a.deliver(t)
+	if a.dbContains(t, token) {
+		t.Fatal("raw token still in the database after delivery")
 	}
 }

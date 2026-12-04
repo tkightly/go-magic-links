@@ -18,7 +18,8 @@ auth, err := magiclink.New(ctx, magiclink.Config{
 	Allow: func(ctx context.Context, tx *sql.Tx, l magiclink.Link) (bool, error) {
 		return allowlist[l.Email], nil
 	},
-	// Queue the email through tx (an outbox), never send directly.
+	// Queue the email through tx (an outbox), never send directly. l.URL holds
+	// the raw token: the worker must clear it once the email is delivered.
 	Send: func(ctx context.Context, tx *sql.Tx, l magiclink.Link) error {
 		return enqueue(ctx, tx, l.Email, "magic_link", l.URL, l.ExpiresAt)
 	},
@@ -43,7 +44,22 @@ auth.SignOut(ctx, token)          // one session
 auth.SignOutUser(ctx, userID)     // all of a user's sessions, e.g. access revoked
 ```
 
-Errors: `ErrInvalidLink`, `ErrWrongDevice`, `ErrUnauthorized` and `ErrRateLimited`. Errors from
+### Keeping the token out of your database
+
+The module stores only token hashes, but `Link.URL` contains the raw token.
+Whatever `Send` writes (typically an outbox row) is a plaintext sign-in
+credential until the link expires (15 minutes by default) or is used.
+
+- Clear or delete the URL from the outbox row as soon as the email has been
+  delivered (`UPDATE outbox SET url = NULL, sent = 1 WHERE id = ?`), or store
+  the rendered email only until it is sent.
+- Never log `Link.URL`, whether in `Send`, the outbox worker, the mailer or
+  a request log. Treat it like a password.
+- A database copy, backup or snapshot taken while a link is still live (or
+  while an undelivered email is still queued) can be used to sign in.
+
+Errors: `ErrInvalidLink`, `ErrInvalidEmail`, `ErrWrongDevice`, `ErrUnauthorized` and
+`ErrRateLimited`. Errors from
 your hooks come back unchanged, so `errors.Is` works on your own error values.
 
 ### Login CSRF and device binding
@@ -208,7 +224,7 @@ know about.
 
 | Concern | Detail callers no longer see |
 |---|---|
-| Tokens | 256-bit random, base64url. Only SHA-256 hashes are stored, so a leaked database can't be used to sign in. |
+| Tokens | 256-bit random, base64url. Only SHA-256 hashes are stored in the module's own tables, so they can't be used to sign in. The raw token also appears in `Link.URL`; if your outbox keeps it, that copy is a credential (see above). |
 | Malformed input | Wrong-length tokens are rejected before any database query or rate-limit hit. |
 | Single use | Claiming a link deletes it in the same transaction that creates the session. |
 | Expiry | Links (15 min) and sessions (30 days, absolute) can be configured. Setting `SessionIdleTTL` also ends sessions unused for that long; each `Authenticate` extends the idle deadline, never past the absolute one. Off by default. Session tokens are not rotated on use. |
