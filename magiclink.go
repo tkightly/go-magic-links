@@ -66,8 +66,10 @@ type Session struct {
 	// Token is the session token to hand to the browser. Only set by Verify.
 	Token string
 	// UserID is whatever SignIn returned for this user.
-	UserID    string
-	Email     string
+	UserID string
+	Email  string
+	// ExpiresAt is when the session ends if it is not used again: the
+	// absolute SessionTTL deadline, or the idle deadline if that is sooner.
 	ExpiresAt time.Time
 }
 
@@ -106,9 +108,19 @@ type Config struct {
 	// error is returned from Verify unchanged.
 	SignIn func(ctx context.Context, tx *sql.Tx, l Link) (userID string, err error)
 
-	// LinkTTL defaults to 15 minutes, SessionTTL to 30 days.
+	// LinkTTL defaults to 15 minutes, SessionTTL to 30 days. SessionTTL is
+	// an absolute limit: a session never outlives it, however much it is used.
 	LinkTTL    time.Duration
 	SessionTTL time.Duration
+
+	// SessionIdleTTL, if positive, also ends a session that has not been
+	// authenticated for this long (idle expiry), so a stolen or forgotten
+	// session token goes stale. Each successful Authenticate extends the
+	// idle deadline, up to SessionTTL. Zero (the default) disables idle
+	// expiry. To limit write load, the last-use time is only updated once a
+	// tenth of SessionIdleTTL has passed since the previous update, so the
+	// idle deadline can lag by up to that much.
+	SessionIdleTTL time.Duration
 
 	Limits Limits
 
@@ -337,7 +349,9 @@ func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Lin
 			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, `DELETE FROM magiclink_sessions WHERE expires_at <= ?`, now.Unix()); err != nil {
+		idle := int64(a.cfg.SessionIdleTTL / time.Second)
+		if _, err := tx.ExecContext(ctx, `DELETE FROM magiclink_sessions WHERE expires_at <= ? OR (? > 0 AND last_seen_at + ? <= ?)`,
+			now.Unix(), idle, idle, now.Unix()); err != nil {
 			return err
 		}
 		sess = Session{
@@ -347,9 +361,12 @@ func (a *Auth) Verify(ctx context.Context, token, clientIP string) (Session, Lin
 			ExpiresAt: now.Add(a.cfg.SessionTTL),
 		}
 		_, err = tx.ExecContext(ctx, `
-			INSERT INTO magiclink_sessions (token_hash, user_id, email, created_at, expires_at)
-			VALUES (?, ?, ?, ?, ?)`,
-			hashToken(sess.Token), userID, link.Email, now.Unix(), sess.ExpiresAt.Unix())
+			INSERT INTO magiclink_sessions (token_hash, user_id, email, created_at, expires_at, last_seen_at)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			hashToken(sess.Token), userID, link.Email, now.Unix(), sess.ExpiresAt.Unix(), now.Unix())
+		if idleEnd := now.Add(a.cfg.SessionIdleTTL); a.cfg.SessionIdleTTL > 0 && idleEnd.Before(sess.ExpiresAt) {
+			sess.ExpiresAt = idleEnd
+		}
 		return err
 	})
 	if err != nil {
@@ -365,11 +382,13 @@ func (a *Auth) Authenticate(ctx context.Context, token string) (Session, error) 
 		return Session{}, ErrUnauthorized
 	}
 	s := Session{Token: token}
-	var expires int64
+	now := a.cfg.Now()
+	idle := a.cfg.SessionIdleTTL
+	var expires, lastSeen int64
 	err := a.cfg.DB.QueryRowContext(ctx, `
-		SELECT user_id, email, expires_at FROM magiclink_sessions
+		SELECT user_id, email, expires_at, last_seen_at FROM magiclink_sessions
 		WHERE token_hash = ? AND expires_at > ?`,
-		hashToken(token), a.cfg.Now().Unix()).Scan(&s.UserID, &s.Email, &expires)
+		hashToken(token), now.Unix()).Scan(&s.UserID, &s.Email, &expires, &lastSeen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Session{}, ErrUnauthorized
 	}
@@ -377,6 +396,25 @@ func (a *Auth) Authenticate(ctx context.Context, token string) (Session, error) 
 		return Session{}, err
 	}
 	s.ExpiresAt = time.Unix(expires, 0)
+	if idle > 0 {
+		seen := time.Unix(lastSeen, 0)
+		if !seen.Add(idle).After(now) {
+			// Idle too long: end it for good rather than leave it to linger.
+			if _, err := a.cfg.DB.ExecContext(ctx, `DELETE FROM magiclink_sessions WHERE token_hash = ?`, hashToken(token)); err != nil {
+				return Session{}, err
+			}
+			return Session{}, ErrUnauthorized
+		}
+		if now.Sub(seen) >= idle/10 {
+			if _, err := a.cfg.DB.ExecContext(ctx, `UPDATE magiclink_sessions SET last_seen_at = ? WHERE token_hash = ?`, now.Unix(), hashToken(token)); err != nil {
+				return Session{}, err
+			}
+			seen = now
+		}
+		if idleEnd := seen.Add(idle); idleEnd.Before(s.ExpiresAt) {
+			s.ExpiresAt = idleEnd
+		}
+	}
 	return s, nil
 }
 

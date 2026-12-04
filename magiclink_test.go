@@ -232,6 +232,64 @@ func TestSessionsExpire(t *testing.T) {
 	}
 }
 
+func TestIdleSessionsExpire(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) {
+		c.SessionTTL = 24 * time.Hour
+		c.SessionIdleTTL = time.Hour
+	})
+	ctx := context.Background()
+	s := a.signIn(t, "amy@example.com")
+
+	// Use keeps the session alive past one idle period, but never past SessionTTL.
+	for range 3 {
+		a.now = a.now.Add(40 * time.Minute)
+		got, err := a.auth.Authenticate(ctx, s.Token)
+		if err != nil {
+			t.Fatalf("active session rejected: %v", err)
+		}
+		if want := a.now.Add(time.Hour); !got.ExpiresAt.Equal(want) {
+			t.Fatalf("ExpiresAt = %v, want %v", got.ExpiresAt, want)
+		}
+	}
+	a.now = a.now.Add(time.Hour)
+	if _, err := a.auth.Authenticate(ctx, s.Token); !errors.Is(err, magiclink.ErrUnauthorized) {
+		t.Fatalf("idle: err = %v, want ErrUnauthorized", err)
+	}
+	// Idle expiry is final: the session was removed, not just hidden.
+	if n := a.count(t, "magiclink_sessions"); n != 0 {
+		t.Fatalf("%d sessions left, want the idle one deleted", n)
+	}
+}
+
+func TestIdleExpiryCappedByAbsoluteTTL(t *testing.T) {
+	a := newApp(t, func(c *magiclink.Config) {
+		c.SessionTTL = 90 * time.Minute
+		c.SessionIdleTTL = time.Hour
+	})
+	start := a.now
+	s := a.signIn(t, "amy@example.com")
+	if want := start.Add(time.Hour); !s.ExpiresAt.Equal(want) {
+		t.Fatalf("sign-in ExpiresAt = %v, want idle deadline %v", s.ExpiresAt, want)
+	}
+	a.now = a.now.Add(50 * time.Minute)
+	got, err := a.auth.Authenticate(context.Background(), s.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := start.Add(90 * time.Minute); !got.ExpiresAt.Equal(want) {
+		t.Fatalf("ExpiresAt = %v, want absolute limit %v", got.ExpiresAt, want)
+	}
+}
+
+func TestNoIdleExpiryByDefault(t *testing.T) {
+	a := newApp(t)
+	s := a.signIn(t, "amy@example.com")
+	a.now = a.now.Add(29 * 24 * time.Hour)
+	if _, err := a.auth.Authenticate(context.Background(), s.Token); err != nil {
+		t.Fatalf("err = %v, want session still valid", err)
+	}
+}
+
 func TestDisallowedAddressLooksTheSameButNothingIsKept(t *testing.T) {
 	a := newApp(t)
 	if err := a.auth.SendLink(context.Background(), "eve@example.com", "1.2.3.4", nil); err != nil {
