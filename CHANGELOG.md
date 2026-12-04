@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.4.0](https://github.com/tkightly/go-magic-links/compare/v0.3.0...v0.4.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* the Allow hook now also runs during Verify (with Email, State and ExpiresAt set), so it must be a side-effect-free check.
+* New returns an error for http:// LinkURL values on non-loopback hosts.
+* SendLink and Verify return ErrNoClientIP when clientIP is empty or blank.
+
+### Bug Fixes
+
+* re-check Allow in Verify ([#47](https://github.com/tkightly/go-magic-links/issues/47)) ([a903658](https://github.com/tkightly/go-magic-links/commit/a90365828c98fcb9de784873341033435a97e9e8))
+* reject empty clientIP and document it as the rate-limit trust boundary ([#42](https://github.com/tkightly/go-magic-links/issues/42)) ([b3260e6](https://github.com/tkightly/go-magic-links/commit/b3260e6bc074543917d7b87d687418b01902e80d))
+* require https for LinkURL except loopback hosts ([#37](https://github.com/tkightly/go-magic-links/issues/37)) ([1ae74de](https://github.com/tkightly/go-magic-links/commit/1ae74de42c7d427ec1d04ab06c3fb2ca9c877fa8))
+
 ## [0.3.0](https://github.com/tkightly/go-magic-links/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
