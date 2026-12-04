@@ -55,6 +55,8 @@ CREATE INDEX magiclink_sessions_user ON magiclink_sessions (user_id);
 ALTER TABLE magiclink_sessions ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0;
 UPDATE magiclink_sessions SET last_seen_at = created_at;
 `,
+	// 4: links can be bound to the requesting browser. NULL means unbound.
+	`ALTER TABLE magiclink_links ADD COLUMN binding_hash BLOB;`,
 }
 
 // migrate applies every migration not yet recorded, in one transaction, so

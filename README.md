@@ -43,8 +43,35 @@ auth.SignOut(ctx, token)          // one session
 auth.SignOutUser(ctx, userID)     // all of a user's sessions, e.g. access revoked
 ```
 
-Errors: `ErrInvalidLink`, `ErrUnauthorized` and `ErrRateLimited`. Errors from
+Errors: `ErrInvalidLink`, `ErrWrongDevice`, `ErrUnauthorized` and `ErrRateLimited`. Errors from
 your hooks come back unchanged, so `errors.Is` works on your own error values.
+
+### Login CSRF and device binding
+
+A plain link works in whatever browser opens it. An attacker can request a
+link for their own address and trick a victim into opening it, and the victim
+is then signed in as the attacker (login CSRF), so anything they enter goes
+into the attacker's account. If that matters for your app, bind the link to
+the browser that asked for it:
+
+```go
+// POST /auth/link
+binding, err := auth.SendLinkBound(ctx, email, clientIP, nil)
+// Set binding in an HttpOnly, Secure, SameSite=Lax cookie in the response.
+
+// GET/POST /auth/verify
+session, link, err := auth.VerifyBound(ctx, token, bindingCookie, clientIP)
+if errors.Is(err, magiclink.ErrWrongDevice) {
+	// Tell the user to open the link in the browser they signed in from.
+}
+```
+
+A wrong or missing binding gives `ErrWrongDevice` and leaves the link
+unused, so the right browser can still use it. Only a hash of the binding is
+stored, and one is returned even for addresses `Allow` rejects. `SendLink` and
+`Verify` stay unbound (and `Verify` refuses bound links). The trade-off is
+that people who open the email on another device need a fallback, such as
+asking them to request a new link there.
 
 ### Carrying intent through a link
 
