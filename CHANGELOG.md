@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/tkightly/go-magic-links/compare/v0.4.1...v0.4.2) (2026-12-17)
+
+
+### Bug Fixes
+
+* **deps:** bump Go to 1.27.5 for GO-2026-7038 ([#52](https://github.com/tkightly/go-magic-links/issues/52)) ([c2b6e1c](https://github.com/tkightly/go-magic-links/commit/c2b6e1ce9bf009e2b6d0575cf10db3d8f8146ddc))
+
 ## [0.4.1](https://github.com/tkightly/go-magic-links/compare/v0.4.0...v0.4.1) (2026-12-04)
 
 
