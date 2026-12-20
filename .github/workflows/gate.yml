@@ -1,0 +1,16 @@
+name: Gate
+
+# Runs on every PR, with no path filter: it waits for the other checks and is
+# the only one the ruleset requires (see tkightly/shared-workflows' gate).
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    uses: tkightly/shared-workflows/.github/workflows/gate.yml@v1.13.0
+    permissions:
+      checks: read
+      statuses: read
