@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   release:
-    uses: tkightly/shared-workflows/.github/workflows/release-please.yml@f7a0fa07f15858a7718471fde2d9a87e71b3262e # v1.10.0
+    uses: tkightly/shared-workflows/.github/workflows/release-please.yml@f0cbf84021b7d924a48f7222dc1f6b1f8adfb066 # v1.13.0
     permissions:
       contents: write
       pull-requests: write
